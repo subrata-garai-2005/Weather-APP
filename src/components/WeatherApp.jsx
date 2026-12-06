@@ -23,6 +23,7 @@ import SunTimeline from './SunTimeline';
 import WeatherMap from './WeatherMap';
 import AirQuality from './AirQuality';
 import { convertTemp } from '../utils/weatherUtils';
+import { getWeatherBundle } from '../services/weatherApi';
 
 /* ─── Weather‑to‑theme mapping ─────────────────────── */
 const getTheme = (weather) => {
@@ -87,7 +88,6 @@ export default function WeatherApp() {
     }
   });
 
-  const API_KEY = import.meta.env.VITE_API_KEY;
   const theme = getTheme(weather);
   const speechSupported =
     typeof window !== 'undefined' &&
@@ -121,33 +121,20 @@ export default function WeatherApp() {
   const tempUnit = unit === 'F' ? '°F' : '°C';
 
   /* ── Shared weather + forecast + AQI fetcher ────────── */
-  const fetchWeatherData = async (queryString, notFoundMessage) => {
+  const fetchWeatherData = async (params) => {
     setLoading(true);
     setError('');
 
     try {
-      const res = await fetch(
-        `https://api.openweathermap.org/data/2.5/weather?${queryString}&appid=${API_KEY}&units=metric`,
-      );
-      if (!res.ok) throw new Error(notFoundMessage);
-      const data = await res.json();
-      setWeather(data);
-      setCity(data.name);
-      addRecent(data.name);
-
-      // Parallel: forecast + air quality
-      const [fRes, aRes] = await Promise.all([
-        fetch(
-          `https://api.openweathermap.org/data/2.5/forecast?lat=${data.coord.lat}&lon=${data.coord.lon}&appid=${API_KEY}&units=metric`,
-        ),
-        fetch(
-          `https://api.openweathermap.org/data/2.5/air_pollution?lat=${data.coord.lat}&lon=${data.coord.lon}&appid=${API_KEY}`,
-        ),
-      ]);
-      setForecast(fRes.ok ? await fRes.json() : null);
-      setAirQuality(aRes.ok ? await aRes.json() : null);
+      const { weather: nextWeather, forecast: nextForecast, airQuality: nextAqi } =
+        await getWeatherBundle(params);
+      setWeather(nextWeather);
+      setCity(nextWeather.name);
+      addRecent(nextWeather.name);
+      setForecast(nextForecast);
+      setAirQuality(nextAqi);
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Unable to load weather data');
       setWeather(null);
       setForecast(null);
       setAirQuality(null);
@@ -160,14 +147,10 @@ export default function WeatherApp() {
     const trimmed = (name || '').trim();
     if (!trimmed) return;
     setCity(trimmed);
-    return fetchWeatherData(
-      `q=${encodeURIComponent(trimmed)}`,
-      'City not found',
-    );
+    return fetchWeatherData({ q: trimmed });
   };
 
-  const fetchByCoords = (lat, lon) =>
-    fetchWeatherData(`lat=${lat}&lon=${lon}`, 'Location not found');
+  const fetchByCoords = (lat, lon) => fetchWeatherData({ lat, lon });
 
   /* ── Geolocation handler ────────────────────────────── */
   const handleGeo = () => {
