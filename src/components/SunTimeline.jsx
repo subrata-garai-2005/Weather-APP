@@ -1,13 +1,21 @@
+import { useState, useEffect } from 'react';
 import { Sunrise, Sunset } from 'lucide-react';
+import { formatCityTime } from '../utils/weatherUtils';
 
 export default function SunTimeline({ weather }) {
+  const [nowUtc, setNowUtc] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setNowUtc(Math.floor(Date.now() / 1000));
+    }, 60_000);
+    return () => clearInterval(id);
+  }, []);
+
   if (!weather?.sys?.sunrise || !weather?.sys?.sunset) return null;
 
   const { sunrise, sunset } = weather.sys;
   const tz = weather.timezone; // offset in seconds from UTC
-
-  // Current UTC timestamp in seconds
-  const nowUtc = Math.floor(Date.now() / 1000);
 
   // Calculate progress: 0 = sunrise, 1 = sunset
   const totalDaylight = sunset - sunrise;
@@ -15,16 +23,7 @@ export default function SunTimeline({ weather }) {
   const progress = Math.max(0, Math.min(1, elapsed / totalDaylight));
   const isDaytime = nowUtc >= sunrise && nowUtc <= sunset;
 
-  // Format a UTC unix timestamp to the city's local time string
-  const formatTime = (utcTs) => {
-    const ms = (utcTs + tz) * 1000;
-    const d = new Date(ms);
-    const h = d.getUTCHours();
-    const m = d.getUTCMinutes();
-    const ampm = h >= 12 ? 'PM' : 'AM';
-    const h12 = h % 12 || 12;
-    return `${h12}:${String(m).padStart(2, '0')} ${ampm}`;
-  };
+  const formatTime = (utcTs) => formatCityTime(utcTs, tz);
 
   // SVG arc dimensions
   const W = 280;

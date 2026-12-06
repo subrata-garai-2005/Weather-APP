@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Cloud,
   Search,
@@ -7,15 +7,22 @@ import {
   Eye,
   Gauge,
   MapPin,
-  Thermometer,
+  Mic,
+  MicOff,
+  Share2,
 } from 'lucide-react';
 
 import ForecastChart from './ForecastChart';
+import HourlyForecast from './HourlyForecast';
+import WeatherInsights from './WeatherInsights';
+import SkeletonLoader from './SkeletonLoader';
+import ShareWeatherModal from './ShareWeatherModal';
 import UnitToggle from './UnitToggle';
 import RecentSearches from './RecentSearches';
 import SunTimeline from './SunTimeline';
 import WeatherMap from './WeatherMap';
 import AirQuality from './AirQuality';
+import { convertTemp } from '../utils/weatherUtils';
 
 /* ─── Weather‑to‑theme mapping ─────────────────────── */
 const getTheme = (weather) => {
@@ -65,6 +72,9 @@ export default function WeatherApp() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [geoLoading, setGeoLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const recognitionRef = useRef(null);
 
   const [unit, setUnit] = useState(
     () => localStorage.getItem('weatherUnit') || 'C',
@@ -79,6 +89,9 @@ export default function WeatherApp() {
 
   const API_KEY = import.meta.env.VITE_API_KEY;
   const theme = getTheme(weather);
+  const speechSupported =
+    typeof window !== 'undefined' &&
+    Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 
   /* ── Persist preferences ────────────────────────────── */
   useEffect(() => {
@@ -88,6 +101,12 @@ export default function WeatherApp() {
   useEffect(() => {
     localStorage.setItem('recentSearches', JSON.stringify(recentSearches));
   }, [recentSearches]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.abort();
+    };
+  }, []);
 
   /* ── Helpers ────────────────────────────────────────── */
   const addRecent = (name) => {
@@ -99,77 +118,34 @@ export default function WeatherApp() {
     });
   };
 
-  const convertTemp = (temp) => {
-    if (unit === 'F') return Math.round((temp * 9) / 5 + 32);
-    return Math.round(temp);
-  };
-
   const tempUnit = unit === 'F' ? '°F' : '°C';
 
-  /* ── Fetch: by city name ────────────────────────────── */
-  const fetchByCity = async (name) => {
-    const trimmed = (name || '').trim();
-    if (!trimmed) return;
-
-    setLoading(true);
-    setError('');
-    setCity(trimmed);
-
-    try {
-      const res = await fetch(
-        `https://api.openweathermap.org/data/2.5/weather?q=${encodeURIComponent(trimmed)}&appid=${API_KEY}&units=metric`,
-      );
-      if (!res.ok) throw new Error('City not found');
-      const data = await res.json();
-      setWeather(data);
-      addRecent(data.name);
-
-      // Parallel: forecast + air quality
-      const [fRes, aRes] = await Promise.all([
-        fetch(
-          `https://api.openweathermap.org/data/2.5/forecast?q=${encodeURIComponent(trimmed)}&appid=${API_KEY}&units=metric`,
-        ),
-        fetch(
-          `https://api.openweathermap.org/data/2.5/air_pollution?lat=${data.coord.lat}&lon=${data.coord.lon}&appid=${API_KEY}`,
-        ),
-      ]);
-      if (fRes.ok) setForecast(await fRes.json());
-      if (aRes.ok) setAirQuality(await aRes.json());
-    } catch (err) {
-      setError(err.message);
-      setWeather(null);
-      setForecast(null);
-      setAirQuality(null);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  /* ── Fetch: by coordinates (geolocation) ────────────── */
-  const fetchByCoords = async (lat, lon) => {
+  /* ── Shared weather + forecast + AQI fetcher ────────── */
+  const fetchWeatherData = async (queryString, notFoundMessage) => {
     setLoading(true);
     setError('');
 
     try {
       const res = await fetch(
-        `https://api.openweathermap.org/data/2.5/weather?lat=${lat}&lon=${lon}&appid=${API_KEY}&units=metric`,
+        `https://api.openweathermap.org/data/2.5/weather?${queryString}&appid=${API_KEY}&units=metric`,
       );
-      if (!res.ok) throw new Error('Location not found');
+      if (!res.ok) throw new Error(notFoundMessage);
       const data = await res.json();
       setWeather(data);
       setCity(data.name);
       addRecent(data.name);
 
+      // Parallel: forecast + air quality
       const [fRes, aRes] = await Promise.all([
         fetch(
-          `https://api.openweathermap.org/data/2.5/forecast?lat=${lat}&lon=${lon}&appid=${API_KEY}&units=metric`,
+          `https://api.openweathermap.org/data/2.5/forecast?lat=${data.coord.lat}&lon=${data.coord.lon}&appid=${API_KEY}&units=metric`,
         ),
         fetch(
-          `https://api.openweathermap.org/data/2.5/air_pollution?lat=${lat}&lon=${lon}&appid=${API_KEY}`,
+          `https://api.openweathermap.org/data/2.5/air_pollution?lat=${data.coord.lat}&lon=${data.coord.lon}&appid=${API_KEY}`,
         ),
       ]);
-      if (fRes.ok) setForecast(await fRes.json());
-      if (aRes.ok) setAirQuality(await aRes.json());
+      setForecast(fRes.ok ? await fRes.json() : null);
+      setAirQuality(aRes.ok ? await aRes.json() : null);
     } catch (err) {
       setError(err.message);
       setWeather(null);
@@ -179,6 +155,19 @@ export default function WeatherApp() {
       setLoading(false);
     }
   };
+
+  const fetchByCity = (name) => {
+    const trimmed = (name || '').trim();
+    if (!trimmed) return;
+    setCity(trimmed);
+    return fetchWeatherData(
+      `q=${encodeURIComponent(trimmed)}`,
+      'City not found',
+    );
+  };
+
+  const fetchByCoords = (lat, lon) =>
+    fetchWeatherData(`lat=${lat}&lon=${lon}`, 'Location not found');
 
   /* ── Geolocation handler ────────────────────────────── */
   const handleGeo = () => {
@@ -197,6 +186,49 @@ export default function WeatherApp() {
         setError('Unable to get your location. Please allow location access.');
       },
     );
+  };
+
+  /* ── Voice search handler ───────────────────────────── */
+  const handleVoiceSearch = () => {
+    const SpeechRec =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) return;
+
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+
+    const recognition = new SpeechRec();
+    recognition.lang = 'en-US';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognitionRef.current = recognition;
+
+    recognition.onstart = () => {
+      setListening(true);
+      setError('');
+    };
+
+    recognition.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+      setListening(false);
+      if (transcript) {
+        fetchByCity(transcript);
+      }
+    };
+
+    recognition.onerror = () => {
+      setListening(false);
+      setError('Voice recognition failed. Please try typing your city.');
+    };
+
+    recognition.onend = () => {
+      setListening(false);
+    };
+
+    recognition.start();
   };
 
   /* ═══════════════════════════════════════════════════════
@@ -259,13 +291,27 @@ export default function WeatherApp() {
                 <p className="text-[10px] sm:text-[11px] text-white/50">Real-time data</p>
               </div>
             </div>
-            <UnitToggle
-              unit={unit}
-              onToggle={() => setUnit((u) => (u === 'C' ? 'F' : 'C'))}
-            />
+            <div className="flex items-center gap-2">
+              {weather && !loading && (
+                <button
+                  id="share-btn"
+                  type="button"
+                  onClick={() => setShareOpen(true)}
+                  className="p-2 bg-white/10 hover:bg-white/20 rounded-full border border-white/20 transition-all hover:scale-105 active:scale-95 cursor-pointer"
+                  title="Share weather card"
+                  aria-label="Share weather card"
+                >
+                  <Share2 className="w-4 h-4 text-white" />
+                </button>
+              )}
+              <UnitToggle
+                unit={unit}
+                onToggle={() => setUnit((u) => (u === 'C' ? 'F' : 'C'))}
+              />
+            </div>
           </div>
 
-          {/* Search bar + geo button */}
+          {/* Search bar + voice + geo buttons */}
           <div className="mb-4">
             <div className="flex gap-2">
               <div className="relative flex-1">
@@ -275,24 +321,47 @@ export default function WeatherApp() {
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && fetchByCity(city)}
-                  placeholder="Search city…"
+                  placeholder={listening ? 'Listening for city…' : 'Search city…'}
                   className="w-full px-3 sm:px-4 py-2.5 sm:py-3 pr-11 sm:pr-12 rounded-xl bg-white/12 border border-white/15 text-white placeholder-white/40 focus:outline-none focus:ring-2 focus:ring-white/25 focus:border-transparent text-sm transition-all"
                 />
                 <button
                   id="search-btn"
+                  type="button"
                   onClick={() => fetchByCity(city)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 bg-white/15 hover:bg-white/25 rounded-lg transition-all hover:scale-105 active:scale-95"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 bg-white/15 hover:bg-white/25 rounded-lg transition-all hover:scale-105 active:scale-95 cursor-pointer"
                   aria-label="Search"
                 >
                   <Search className="w-4 h-4 text-white" />
                 </button>
               </div>
 
+              {speechSupported && (
+                <button
+                  id="voice-btn"
+                  type="button"
+                  onClick={handleVoiceSearch}
+                  className={`p-3 rounded-xl border transition-all hover:scale-105 active:scale-95 cursor-pointer ${
+                    listening
+                      ? 'bg-red-500/30 border-red-400/50 voice-pulse'
+                      : 'bg-white/12 hover:bg-white/20 border-white/15'
+                  }`}
+                  title={listening ? 'Stop voice search' : 'Search by voice'}
+                  aria-label={listening ? 'Stop voice search' : 'Search by voice'}
+                >
+                  {listening ? (
+                    <MicOff className="w-5 h-5 text-red-200" />
+                  ) : (
+                    <Mic className="w-5 h-5 text-white" />
+                  )}
+                </button>
+              )}
+
               <button
                 id="geo-btn"
+                type="button"
                 onClick={handleGeo}
                 disabled={geoLoading}
-                className={`p-3 bg-white/12 hover:bg-white/20 rounded-xl border border-white/15 transition-all hover:scale-105 active:scale-95 disabled:opacity-40 ${geoLoading ? 'pulse-ring' : ''}`}
+                className={`p-3 bg-white/12 hover:bg-white/20 rounded-xl border border-white/15 transition-all hover:scale-105 active:scale-95 disabled:opacity-40 cursor-pointer ${geoLoading ? 'pulse-ring' : ''}`}
                 title="Use my location"
                 aria-label="Use my location"
               >
@@ -312,13 +381,8 @@ export default function WeatherApp() {
             }
           />
 
-          {/* ── Loading state ────────────────────────── */}
-          {loading && (
-            <div className="text-center py-14">
-              <div className="inline-block animate-spin rounded-full h-10 w-10 border-[3px] border-white/15 border-t-white" />
-              <p className="mt-4 text-white/50 text-sm">Fetching weather…</p>
-            </div>
-          )}
+          {/* ── Loading state (Skeleton) ──────────────── */}
+          {loading && <SkeletonLoader />}
 
           {/* ── Error state ──────────────────────────── */}
           {error && !loading && (
@@ -346,7 +410,7 @@ export default function WeatherApp() {
                     className="w-16 h-16 sm:w-20 sm:h-20 drop-shadow-lg"
                   />
                   <div className="text-5xl sm:text-6xl font-extralight text-white tracking-tighter temp-value">
-                    {convertTemp(weather.main.temp)}
+                    {convertTemp(weather.main.temp, unit)}
                     <span className="text-xl sm:text-2xl align-top ml-0.5 font-light">
                       {tempUnit}
                     </span>
@@ -357,9 +421,9 @@ export default function WeatherApp() {
                   {weather.weather[0].description}
                 </p>
                 <p className="text-[11px] sm:text-xs text-white/40 mt-1">
-                  Feels like {convertTemp(weather.main.feels_like)}
-                  {tempUnit} · H:{convertTemp(weather.main.temp_max)}
-                  {tempUnit} · L:{convertTemp(weather.main.temp_min)}
+                  Feels like {convertTemp(weather.main.feels_like, unit)}
+                  {tempUnit} · H:{convertTemp(weather.main.temp_max, unit)}
+                  {tempUnit} · L:{convertTemp(weather.main.temp_min, unit)}
                   {tempUnit}
                 </p>
               </div>
@@ -427,13 +491,24 @@ export default function WeatherApp() {
                 </div>
               </div>
 
+              {/* 24-hour curve + strip */}
+              <HourlyForecast forecast={forecast} unit={unit} />
+
+              {/* Wind compass, atmosphere & smart insights */}
+              <WeatherInsights
+                weather={weather}
+                forecast={forecast}
+                airQuality={airQuality}
+                unit={unit}
+              />
+
               {/* Sun timeline */}
               <SunTimeline weather={weather} />
 
               {/* Air quality */}
               <AirQuality data={airQuality} />
 
-              {/* 5-day forecast */}
+              {/* 5-day forecast with 3h drilldown */}
               <ForecastChart forecast={forecast} unit={unit} />
 
               {/* Map */}
@@ -446,8 +521,8 @@ export default function WeatherApp() {
             <div className="text-center py-10 sm:py-14">
               <Cloud className="w-12 h-12 sm:w-14 sm:h-14 mx-auto mb-3 sm:mb-4 text-white/20 float-icon" />
               <p className="text-xs sm:text-sm text-white/40 px-2">
-                Search a city or tap{' '}
-                <MapPin className="w-3 h-3 sm:w-3.5 sm:h-3.5 inline -mt-0.5" /> to use your
+                Search a city, tap the mic, or use{' '}
+                <MapPin className="w-3 h-3 sm:w-3.5 sm:h-3.5 inline -mt-0.5" /> for your
                 location
               </p>
             </div>
@@ -459,6 +534,16 @@ export default function WeatherApp() {
           Powered by OpenWeatherMap · Built with React
         </p>
       </div>
+
+      {/* Share modal */}
+      <ShareWeatherModal
+        isOpen={shareOpen}
+        onClose={() => setShareOpen(false)}
+        weather={weather}
+        airQuality={airQuality}
+        unit={unit}
+        themeBg={theme.bg}
+      />
     </div>
   );
 }
